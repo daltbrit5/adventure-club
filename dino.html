@@ -1,0 +1,197 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Dino Discovery</title><style>*{box-sizing:border-box}body{margin:0;background:#38234f;color:#fff;font:16px system-ui;text-align:center}header{padding:8px;background:#59408b}h1{font-size:clamp(18px,4vw,28px);margin:0 0 6px}button{background:#f8d9fa;color:#59408b;border:0;border-radius:20px;padding:9px 15px;font-weight:bold;margin:3px}canvas{display:block;margin:auto;width:min(100%, 1000px);height:auto;max-height:65vh;object-fit:contain}#status{font-size:13px;padding:4px}#gems{color:#ffe5a1;font-weight:bold}footer{font-size:12px;padding:4px}header{padding:5px;background:#285d49}h1{font-size:clamp(16px,3vw,23px);margin:0}canvas{width:min(100%, 1100px);max-height:76vh}#gems{display:inline-block;letter-spacing:2px;font-size:18px}button{padding:7px 12px}footer{opacity:.7}body{background:#183c35}#settings{display:inline-block}#settings summary{cursor:pointer;display:inline-block;padding:7px 12px;background:#f8d9fa;color:#59408b;border-radius:20px;font-weight:bold}#settings[open] .settings-panel{position:absolute;z-index:5;background:#59408b;padding:10px;border-radius:12px;right:10px;box-shadow:0 4px 20px #0005}</style></head><body><header><h1>🦕 Dino Discovery</h1><a href="index.html" style="color:white">⌂ Home</a> <span id="world"></span> <button id="connect">Connect bike</button><button id="restart">New adventure</button><details id="settings"><summary>⚙ Menu</summary><div class="settings-panel"><button id="stickers">Sticker book</button><button id="sound">Sound: on</button><button onclick="document.documentElement.requestFullscreen?.().catch(()=>{})">Full screen</button></div></details><span id="gems">💎 0 / 10</span><div id="status">Pedal and steer to discover ten dinosaur eggs!</div></header><canvas id="game" width="800" height="480"></canvas><div><button id="left">← Left</button><button id="go">Hold to pedal</button><button id="right">Right →</button><button id="jump">✨ Magic</button></div><footer>Keyboard: ↑ pedal · ← → steer · Space magic. Unofficial game for Smart Cycle.</footer><script>const SERVICE_UUID = "e2bcfff0-39b2-a193-c63c-8ef1bb786d54";
+const SERVICE_16 = 0xfff0;
+const OPTIONAL_SERVICES = [
+  SERVICE_UUID,
+  "0000fff0-0000-1000-8000-00805f9b34fb",
+  "e2bcfff0-39b2-a193-c63c-8ef1bb786d4a",
+  "e2bcfff0-39b2-a193-c63c-8ef1bb786d4b",
+  "e2bcfff0-39b2-a193-c63c-8ef1bb786d4c",
+  "e2bcfff0-39b2-a193-c63c-8ef1bb786d4d",
+  "e2bcfff0-39b2-a193-c63c-8ef1bb786d4e",
+  "e2bcfff0-39b2-a193-c63c-8ef1bb786d50",
+  "e2bcfff0-39b2-a193-c63c-8ef1bb786d51",
+  "e2bcfff0-39b2-a193-c63c-8ef1bb786d52",
+  "e2bcfff0-39b2-a193-c63c-8ef1bb786d53",
+  "e2bcfff0-39b2-a193-c63c-8ef1bb786d55",
+  "e2bcfff0-39b2-a193-c63c-8ef1bb786d56",
+  "e2bcfff0-39b2-a193-c63c-8ef1bb786d57",
+  "battery_service",
+  "device_information",
+  "generic_access"
+];
+
+const CYCLE_AES_KEY = hexToBytes("39820b133965f6dc3155babd39a6407b");
+const OTHER_AES_KEY = hexToBytes("4c9d63410b738c5d0a96bcc348ba5083");
+
+const STEER = {
+  2: { name: "right", lane: 4 },
+  34: { name: "right-mid", lane: 4 },
+  32: { name: "right-ish", lane: 3 },
+  36: { name: "right-center", lane: 3 },
+  4: { name: "center", lane: 2 },
+  20: { name: "left-center", lane: 1 },
+  16: { name: "left-ish", lane: 1 },
+  24: { name: "left-mid", lane: 0 },
+  8: { name: "left", lane: 0 }
+};
+
+const JOY = {
+  4: "left", 5: "up-left", 1: "up", 9: "up-right",
+  8: "right", 10: "down-right", 2: "down", 6: "down-left"
+};
+
+function hexToBytes(hex) {
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.substr(i * 2, 2), 16);
+  return out;
+}
+function bytesToHex(bytes) {
+  return Array.from(bytes).map(b => b.toString(16).padStart(2, "0")).join(" ");
+}
+
+/* Compact AES-128 (one 16-byte block). CBC with IV=0 is just this. */
+const AES = (() => {
+  const S = [
+    0x63,0x7c,0x77,0x7b,0xf2,0x6b,0x6f,0xc5,0x30,0x01,0x67,0x2b,0xfe,0xd7,0xab,0x76,
+    0xca,0x82,0xc9,0x7d,0xfa,0x59,0x47,0xf0,0xad,0xd4,0xa2,0xaf,0x9c,0xa4,0x72,0xc0,
+    0xb7,0xfd,0x93,0x26,0x36,0x3f,0xf7,0xcc,0x34,0xa5,0xe5,0xf1,0x71,0xd8,0x31,0x15,
+    0x04,0xc7,0x23,0xc3,0x18,0x96,0x05,0x9a,0x07,0x12,0x80,0xe2,0xeb,0x27,0xb2,0x75,
+    0x09,0x83,0x2c,0x1a,0x1b,0x6e,0x5a,0xa0,0x52,0x3b,0xd6,0xb3,0x29,0xe3,0x2f,0x84,
+    0x53,0xd1,0x00,0xed,0x20,0xfc,0xb1,0x5b,0x6a,0xcb,0xbe,0x39,0x4a,0x4c,0x58,0xcf,
+    0xd0,0xef,0xaa,0xfb,0x43,0x4d,0x33,0x85,0x45,0xf9,0x02,0x7f,0x50,0x3c,0x9f,0xa8,
+    0x51,0xa3,0x40,0x8f,0x92,0x9d,0x38,0xf5,0xbc,0xb6,0xda,0x21,0x10,0xff,0xf3,0xd2,
+    0xcd,0x0c,0x13,0xec,0x5f,0x97,0x44,0x17,0xc4,0xa7,0x7e,0x3d,0x64,0x5d,0x19,0x73,
+    0x60,0x81,0x4f,0xdc,0x22,0x2a,0x90,0x88,0x46,0xee,0xb8,0x14,0xde,0x5e,0x0b,0xdb,
+    0xe0,0x32,0x3a,0x0a,0x49,0x06,0x24,0x5c,0xc2,0xd3,0xac,0x62,0x91,0x95,0xe4,0x79,
+    0xe7,0xc8,0x37,0x6d,0x8d,0xd5,0x4e,0xa9,0x6c,0x56,0xf4,0xea,0x65,0x7a,0xae,0x08,
+    0xba,0x78,0x25,0x2e,0x1c,0xa6,0xb4,0xc6,0xe8,0xdd,0x74,0x1f,0x4b,0xbd,0x8b,0x8a,
+    0x70,0x3e,0xb5,0x66,0x48,0x03,0xf6,0x0e,0x61,0x35,0x57,0xb9,0x86,0xc1,0x1d,0x9e,
+    0xe1,0xf8,0x98,0x11,0x69,0xd9,0x8e,0x94,0x9b,0x1e,0x87,0xe9,0xce,0x55,0x28,0xdf,
+    0x8c,0xa1,0x89,0x0d,0xbf,0xe6,0x42,0x68,0x41,0x99,0x2d,0x0f,0xb0,0x54,0xbb,0x16
+  ];
+  const Si = new Uint8Array(256);
+  for (let i = 0; i < 256; i++) Si[S[i]] = i;
+  const RCON = [0x00,0x01,0x02,0x04,0x08,0x10,0x20,0x40,0x80,0x1b,0x36];
+  function gmul(a, b) {
+    let p = 0;
+    for (let i = 0; i < 8; i++) {
+      if (b & 1) p ^= a;
+      const hi = a & 0x80;
+      a = (a << 1) & 0xff;
+      if (hi) a ^= 0x1b;
+      b >>= 1;
+    }
+    return p;
+  }
+  function expand(key) {
+    const w = new Uint8Array(176);
+    w.set(key);
+    for (let i = 16, r = 1; i < 176; i += 4) {
+      let t0 = w[i-4], t1 = w[i-3], t2 = w[i-2], t3 = w[i-1];
+      if (i % 16 === 0) {
+        const k0 = t0;
+        t0 = S[t1] ^ RCON[r++]; t1 = S[t2]; t2 = S[t3]; t3 = S[k0];
+      }
+      w[i] = w[i-16] ^ t0; w[i+1] = w[i-15] ^ t1;
+      w[i+2] = w[i-14] ^ t2; w[i+3] = w[i-13] ^ t3;
+    }
+    return w;
+  }
+  function add(state, rk, off) {
+    for (let i = 0; i < 16; i++) state[i] ^= rk[off + i];
+  }
+  function invShiftSub(s) {
+    const t = new Uint8Array(16);
+    t[0]=Si[s[0]]; t[4]=Si[s[4]]; t[8]=Si[s[8]]; t[12]=Si[s[12]];
+    t[1]=Si[s[13]]; t[5]=Si[s[1]]; t[9]=Si[s[5]]; t[13]=Si[s[9]];
+    t[2]=Si[s[10]]; t[6]=Si[s[14]]; t[10]=Si[s[2]]; t[14]=Si[s[6]];
+    t[3]=Si[s[7]]; t[7]=Si[s[11]]; t[11]=Si[s[15]]; t[15]=Si[s[3]];
+    return t;
+  }
+  function invMix(s) {
+    for (let c = 0; c < 4; c++) {
+      const a = s[c*4], b = s[c*4+1], cc = s[c*4+2], d = s[c*4+3];
+      s[c*4]   = gmul(a,14) ^ gmul(b,11) ^ gmul(cc,13) ^ gmul(d,9);
+      s[c*4+1] = gmul(a,9)  ^ gmul(b,14) ^ gmul(cc,11) ^ gmul(d,13);
+      s[c*4+2] = gmul(a,13) ^ gmul(b,9)  ^ gmul(cc,14) ^ gmul(d,11);
+      s[c*4+3] = gmul(a,11) ^ gmul(b,13) ^ gmul(cc,9)  ^ gmul(d,14);
+    }
+  }
+  function decryptBlock(cipher, key) {
+    const rk = expand(key);
+    let s = new Uint8Array(cipher);
+    add(s, rk, 160);
+    for (let r = 9; r >= 1; r--) {
+      s = invShiftSub(s);
+      add(s, rk, r * 16);
+      invMix(s);
+    }
+    s = invShiftSub(s);
+    add(s, rk, 0);
+    return s;
+  }
+  return { decryptBlock };
+})();
+
+function unshuffleCycle(dec) {
+  const st = new Uint8Array(12);
+  st[3] = dec[1]; st[1] = dec[2]; st[5] = dec[4]; st[8] = dec[7];
+  st[0] = dec[8]; st[2] = dec[9]; st[7] = dec[10]; st[9] = dec[11];
+  st[6] = dec[12]; st[4] = dec[13]; st[11] = dec[14]; st[10] = dec[15];
+  return st;
+}
+
+function parseState(st) {
+  const wheel = st[2] & 0x3e;
+  const joy = ((st[2] & 0xc0) >> 6) | ((st[3] & 0x03) << 2);
+  const pedalBits = st[4] & 0x1f;
+  const reverse = (pedalBits & 0x10) ? -1 : 1;
+  const pedalSpeed = (pedalBits & 0x0f) * 0.25 * reverse;
+  const steer = STEER[wheel] || { name: "unknown(" + wheel + ")", lane: 2 };
+  return {
+    battery: st[0],
+    wheel,
+    steerName: steer.name,
+    lane: steer.lane,
+    joystick: JOY[joy] || (joy ? String(joy) : "center"),
+    leftBtn: !!(st[3] & 0x08),
+    rightBtn: !!(st[3] & 0x10),
+    navBtn: !!(st[4] & 0x40),
+    pedalSpeed,
+    pedalDistance: st[5] | (st[6] << 8),
+    softPower: !!(st[4] & 0x80)
+  };
+}
+
+function decodePacket(raw) {
+  if (raw.length === 16) {
+    const dec = AES.decryptBlock(raw, CYCLE_AES_KEY);
+    if (dec[3] === ((dec[5] ^ dec[6]) & 0xff)) {
+      return { ok: true, method: "aes-cycle", state: parseState(unshuffleCycle(dec)), dec };
+    }
+    const dec2 = AES.decryptBlock(raw, OTHER_AES_KEY);
+    if ((dec2[10] & 255) === 200 && (dec2[12] & 255) === 25) {
+      return { ok: true, method: "aes-other", state: parseState(unshuffleCycle(dec2)), dec: dec2 };
+    }
+    return { ok: false, method: "aes-failed", raw, dec };
+  }
+  if (raw.length >= 12) {
+    return { ok: true, method: "plain-12", state: parseState(raw.subarray(0, 12)) };
+  }
+  return { ok: false, method: "short", raw };
+}
+
+
+const $=id=>document.getElementById(id), c=$('game'), g=c.getContext('2d');let lane=2,x=400, gems=0,travel=0,items=[],next=0,win=false,pedal=0,at=0,dist=null,prev=null,buttons={},device=null,held=false,keys=new Set(),jump=0,sound=true,audio,packets=0;const colors=['#ed68bd','#a47cf5','#4dd9db','#ffce58'];function tone(){if(!sound)return;try{audio ||= new AudioContext();audio.resume();let o=audio.createOscillator(),v=audio.createGain();o.connect(v);v.connect(audio.destination);o.frequency.setValueAtTime(660,audio.currentTime);o.frequency.exponentialRampToValueAtTime(990,audio.currentTime+.16);v.gain.setValueAtTime(.07,audio.currentTime);v.gain.exponentialRampToValueAtTime(.001,audio.currentTime+.3);o.start();o.stop(audio.currentTime+.3)}catch(e){}}function nudge(d){lane=Math.max(0,Math.min(4,lane+d))}function magic(){jump=performance.now()+650;tone()}function reset(){gems=0;travel=0;items=[];next=0;win=false;lane=2;rewardDisplay()}function state(s){pedal=Math.max(0,s.pedalSpeed);if(dist!==null){let d=(s.pedalDistance-dist+65536)%65536;if(d>0&&d<256)pedal=Math.max(pedal,1.25)}dist=s.pedalDistance;at=performance.now();if(prev!==s.lane){lane=s.lane;prev=s.lane}if(s.leftBtn&&!buttons.leftBtn)nudge(-1);if(s.rightBtn&&!buttons.rightBtn)nudge(1);if(s.navBtn&&!buttons.navBtn)magic();buttons=s;packets++;$('status').textContent='Bike connected • '+packets+' signals received'}
+$('connect').onclick=async()=>{try{if(!navigator.bluetooth)throw Error('Bluetooth needs a supported browser and HTTPS or localhost.');if(device?.gatt.connected)device.gatt.disconnect();device=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:OPTIONAL_SERVICES});if(!/^FPDRP30/i.test(device.name||''))throw Error('Please select FPDRP30.');dist=null;prev=null;buttons={};device.addEventListener('gattserverdisconnected',()=>{pedal=0;at=0;$('status').textContent='Bike disconnected — reconnect to ride.'});let server=await device.gatt.connect(),services;try{services=await server.getPrimaryServices()}catch(e){try{services=[await server.getPrimaryService(SERVICE_UUID)]}catch(e){services=[await server.getPrimaryService(SERVICE_16)]}}let count=0;for(let service of services){for(let ch of await service.getCharacteristics()){if(!ch.properties.notify)continue;try{ch.addEventListener('characteristicvaluechanged',e=>{let v=e.target.value,d=decodePacket(new Uint8Array(v.buffer,v.byteOffset,v.byteLength));if(d.ok)state(d.state)});await ch.startNotifications();count++}catch(e){}}}if(!count)throw Error('No bike notifications found');$('status').textContent='Connected! Pedal to begin.'}catch(e){$('status').textContent=e.message}};
+$('restart').onclick=reset;$('sound').onclick=()=>{sound=!sound;$('sound').textContent='Sound: '+(sound?'on':'off')};$('left').onclick=()=>nudge(-1);$('right').onclick=()=>nudge(1);$('jump').onclick=magic;$('go').onpointerdown=e=>{held=true;e.target.setPointerCapture(e.pointerId)};$('go').onpointerup=$('go').onpointercancel=()=>held=false;addEventListener('keydown',e=>{if(['ArrowUp','ArrowLeft','ArrowRight',' '].includes(e.key))e.preventDefault();keys.add(e.key);if(!e.repeat){if(e.key==='ArrowLeft')nudge(-1);if(e.key==='ArrowRight')nudge(1);if(e.key===' ')magic()}});addEventListener('keyup',e=>keys.delete(e.key));addEventListener('blur',()=>{keys.clear();held=false});function rect(x,y,w,h,col){g.fillStyle=col;g.fillRect(x,y,w,h)}function circle(x,y,r,col){g.fillStyle=col;g.beginPath();g.arc(x,y,r,0,Math.PI*2);g.fill()}function poly(p,col){g.fillStyle=col;g.beginPath();p.forEach(([x,y],i)=>i?g.lineTo(x,y):g.moveTo(x,y));g.closePath();g.fill()}function txt(t,x,y,size){g.font=size+'px system-ui';g.textAlign='center';g.fillStyle='#fff';g.fillText(t,x,y)}function roadX(l,y){return roadCenter(y,travel)+(l-2)*(28+ y*.22)}function castle(){for(let [a,b,w,h] of [[340,75,120,100],[310,55,42,120],[448,55,42,120],[378,35,44,140]]){rect(a,b,w,h,'#f5b9dd');poly([[a-8,b],[a+w/2,b-35],[a+w+8,b]],'#9463c9');rect(a+w/2-5,b+15,10,20,'#8059a5')}rect(385,140,30,35,'#8059a5')}
+const worlds=[['Fern Valley','#b8b0f8','#ffe3ef','#8ed0a1','#f5d8b6','🌳','🌸','💎'],['Volcano Hills','#ffc0df','#fff0c6','#f7a9c9','#fce2a9','🌋','🪨','🥚'],['Jurassic Jungle','#93d9ff','#f9e4ff','#b4a9ed','#f9d5f4','🌴','🌿','🥚'],['Fossil Caverns','#34316b','#9d78cb','#65569b','#b9a8e8','🪨','🦴','🥚'],['Dinosaur Sanctuary','#f6b6db','#fff0b8','#a8d7bb','#f9dfae','🌴','🌿','🥚']];let level=0,earned=0;try{earned=Math.min(5,Math.max(0,Number(localStorage.getItem('dinoDiscoveryRewards'))||0))}catch(e){}function label(){ $('world').textContent='World '+(level+1)+' / 5 · '+worlds[level][0];$('restart').textContent='Restart world'}label();$('stickers').onclick=()=>alert('Dinosaur sticker book: '+(earned?worlds.slice(0,earned).map(w=>'🦕 '+w[0]).join(' • '):'Find eggs to earn your first sticker!'));const oldReset=reset;function speak(t){if(!sound)return;try{speechSynthesis.cancel();let u=new SpeechSynthesisUtterance(t);u.rate=.85;speechSynthesis.speak(u)}catch(e){}}$('restart').onclick=()=>{if(win){level=(level+1)%5}oldReset();label();speak(worlds[level][0]+'. Find ten dinosaur eggs!')};function oval(x,y,rx,ry,c){g.fillStyle=c;g.beginPath();g.ellipse(x,y,rx,ry,0,0,Math.PI*2);g.fill()}
+function roadCenter(y,t){return 400+Math.sin(t*.002+(400-y)*.009)*Math.min(42,Math.abs(400-y)*.17)}
+function scenery(w,t,now){let sky=g.createLinearGradient(0,0,0,300);sky.addColorStop(0,w[1]);sky.addColorStop(1,w[2]);rect(0,0,800,480,sky);circle(670,65,37,'#fff4cc');for(let j=0;j<5;j++){let xx=((j*191-t*.035)%950+950)%950-70;oval(xx,65+j%2*35,55,14,'#ffffff66');oval(xx-14,55+j%2*35,25,19,'#ffffff77')}if(level===2){for(let j=0;j<6;j++){g.beginPath();g.arc(400,190,145-j*9,Math.PI,0);g.strokeStyle=['#f68eb2','#ffc69b','#fff1a2','#9ee4b9','#9dd8ff','#c3a5ee'][j];g.lineWidth=9;g.stroke()}}for(let j=0;j<8;j++){let xx=((j*135-t*.07)%1080+1080)%1080-100;oval(xx,190,120,85,level===3?'#514582':'#a9cbbd');oval(xx+45,220,100,72,level===3?'#70609d':'#80bba5')}rect(0,175,800,305,w[3]);if(level===4)txt('🌋',400,170,120);else if(level===0){oval(400,166,55,17,'#d7f0f1');rect(385,106,25,60,'#d1f7ff');oval(397,166,33,8,'#ffffffaa')}let pts=[];for(let y=175;y<=480;y+=5)pts.push([roadCenter(y,t)-(70+(y-175)*1.02),y]);for(let y=480;y>=175;y-=5)pts.push([roadCenter(y,t)+(70+(y-175)*1.02),y]);poly(pts,w[4]);for(let j=0;j<12;j++){let y=175+(j*37+t*.65)%305,k=(y-175)/305;oval(roadCenter(y,t),y,5+k*17,1+k*2,'#ffffff44');for(let side of [-1,1]){let xx=roadCenter(y,t)+side*(95+k*310);oval(xx,y+5,12+k*24,3+k*7,'#44335a22');if(level===0||level===4){rect(xx-3-k*4,y-24-k*28,6+k*8,30+k*30,'#96705d');oval(xx,y-28-k*32,14+k*25,20+k*35,level===0?'#438f76':'#83b88e');oval(xx-7-k*8,y-35-k*32,9+k*16,13+k*23,'#b1ddaa')}else{txt(w[5],xx,y,20+k*60)}txt(w[6],xx+side*18,y+8,12+k*16)}}for(let j=0;j<10;j++){let xx=(j*83+Math.sin(now*.001+j)*18)%800,yy=100+(j*47)%260;circle(xx,yy,1.5+Math.sin(now*.003+j)*.7,'#fff7d9');if(j<3&&level!==3){let flap=3+Math.abs(Math.sin(now*.009+j))*6;oval(xx-4,yy,flap,5,'#f6a1ce');oval(xx+4,yy,flap,5,'#ffe1a1')}}}
+function hero(x,y,t){g.save();g.translate(x,y+Math.sin(t*.045)*2);oval(0,1,25,6,'#593d6a44');let sway=Math.sin(t*.035)*5;oval(0,-43,18,23,'#9a593f');poly([[-10,-32],[10,-32],[18+sway,-14],[28+sway,0],[-28+sway,0],[-18+sway,-14]],'#d95eaa');poly([[-8,-28],[8,-28],[15+sway,-3],[-15+sway,-3]],'#f9a8d9');oval(0,-43,12,14,'#ffdbbc');oval(-5,-45,1.5,2,'#593d55');oval(5,-45,1.5,2,'#593d55');oval(0,-38,3,1.5,'#d87983');oval(-7,-55,11,6,'#9a593f');poly([[-11,-58],[-12,-69],[-5,-64],[0,-73],[5,-64],[12,-69],[11,-58]],'#ffda72');circle(0,-65,2,'#d95eaa');oval(-14,-25,5,9,'#ffdbbc');oval(14,-25,5,9,'#ffdbbc');g.restore()}
+const art={};art.tree=new Image();art.tree.src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyMDAgMjAwIj48ZGVmcz48bGluZWFyR3JhZGllbnQgaWQ9ImIiIHgyPSIuNyIgeTI9IjEiPjxzdG9wIHN0b3AtY29sb3I9IiNlMWFkNzIiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiM3NTQzMmQiLz48L2xpbmVhckdyYWRpZW50PjxyYWRpYWxHcmFkaWVudCBpZD0ibCIgY3g9Ii4zMiIgY3k9Ii4yMyIgcj0iLjgiPjxzdG9wIHN0b3AtY29sb3I9IiNjNGVkODIiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiMyNTg2NmIiLz48L3JhZGlhbEdyYWRpZW50PjwvZGVmcz48cGF0aCBkPSJNODAgMTkwIFExMDAgMTQwIDg1IDc1IEwxMjAgNzAgUTEwNSAxNDUgMTM1IDE5MFoiIGZpbGw9InVybCgjYikiLz48cGF0aCBkPSJNMTAyIDE0NSBRNzUgMTE1IDU0IDEwMCBNMTA4IDEzMCBRMTMwIDEwMCAxNTAgODUiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzk4NjM0MyIgc3Ryb2tlLXdpZHRoPSIxMiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+PGVsbGlwc2UgY3g9IjU1IiBjeT0iOTIiIHJ4PSI0NSIgcnk9IjM4LjI1IiBmaWxsPSJ1cmwoI2wpIi8+PGVsbGlwc2UgY3g9IjE0NSIgY3k9Ijg1IiByeD0iNDUiIHJ5PSIzOC4yNSIgZmlsbD0idXJsKCNsKSIvPjxlbGxpcHNlIGN4PSIxMDAiIGN5PSI1NSIgcng9IjYxIiByeT0iNTEuODUiIGZpbGw9InVybCgjbCkiLz48ZWxsaXBzZSBjeD0iNDkiIGN5PSI1MSIgcng9IjM5IiByeT0iMzMuMTUiIGZpbGw9InVybCgjbCkiLz48ZWxsaXBzZSBjeD0iMTUxIiBjeT0iNDQiIHJ4PSIzOSIgcnk9IjMzLjE1IiBmaWxsPSJ1cmwoI2wpIi8+PGVsbGlwc2UgY3g9Ijk1IiBjeT0iMjciIHJ4PSIzNiIgcnk9IjMwLjU5OTk5OTk5OTk5OTk5OCIgZmlsbD0idXJsKCNsKSIvPjxwYXRoIGQ9Ik0yOCA2MCBRNDMgMjggNjcgMzggTTgyIDIyIFExMDIgOCAxMjAgMjQiIHN0cm9rZT0iI2U2ZmZhZCIgb3BhY2l0eT0iLjYiIHN0cm9rZS13aWR0aD0iNSIgZmlsbD0ibm9uZSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+PC9zdmc+";art.flower=new Image();art.flower.src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyMDAgMjAwIj48ZGVmcz48cmFkaWFsR3JhZGllbnQgaWQ9InAiIGN4PSIuMzIiIGN5PSIuMjMiIHI9Ii44Ij48c3RvcCBzdG9wLWNvbG9yPSIjZmZmMWZhIi8+PHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjZTQ1YjljIi8+PC9yYWRpYWxHcmFkaWVudD48cmFkaWFsR3JhZGllbnQgaWQ9ImMiIGN4PSIuMzIiIGN5PSIuMjMiIHI9Ii44Ij48c3RvcCBzdG9wLWNvbG9yPSIjZmZmN2I0Ii8+PHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjZWQ5YjNkIi8+PC9yYWRpYWxHcmFkaWVudD48bGluZWFyR3JhZGllbnQgaWQ9ImxlYWYiIHgyPSIuNyIgeTI9IjEiPjxzdG9wIHN0b3AtY29sb3I9IiNhM2U4N2IiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiMzNzhhNTkiLz48L2xpbmVhckdyYWRpZW50PjwvZGVmcz48cGF0aCBkPSJNMTAwIDE5MCBRODAgMTQwIDEwMCA4NSIgc3Ryb2tlPSIjNDE4YjUyIiBzdHJva2Utd2lkdGg9IjEyIiBmaWxsPSJub25lIi8+PHBhdGggZD0iTTk1IDE1MCBRMzAgMTA1IDQwIDE2MCBRNzAgMTgwIDk1IDE1MCBNMTAwIDE2MCBRMTYwIDEwNSAxNzAgMTUwIFExNTAgMTgwIDEwMCAxNjAiIGZpbGw9InVybCgjbGVhZikiLz48ZWxsaXBzZSBjeD0iMTAwIiBjeT0iNDgiIHJ4PSIyNiIgcnk9IjQzIiB0cmFuc2Zvcm09InJvdGF0ZSgwIDEwMCA4NSkiIGZpbGw9InVybCgjcCkiLz48ZWxsaXBzZSBjeD0iMTAwIiBjeT0iNDgiIHJ4PSIyNiIgcnk9IjQzIiB0cmFuc2Zvcm09InJvdGF0ZSg3MiAxMDAgODUpIiBmaWxsPSJ1cmwoI3ApIi8+PGVsbGlwc2UgY3g9IjEwMCIgY3k9IjQ4IiByeD0iMjYiIHJ5PSI0MyIgdHJhbnNmb3JtPSJyb3RhdGUoMTQ0IDEwMCA4NSkiIGZpbGw9InVybCgjcCkiLz48ZWxsaXBzZSBjeD0iMTAwIiBjeT0iNDgiIHJ4PSIyNiIgcnk9IjQzIiB0cmFuc2Zvcm09InJvdGF0ZSgyMTYgMTAwIDg1KSIgZmlsbD0idXJsKCNwKSIvPjxlbGxpcHNlIGN4PSIxMDAiIGN5PSI0OCIgcng9IjI2IiByeT0iNDMiIHRyYW5zZm9ybT0icm90YXRlKDI4OCAxMDAgODUpIiBmaWxsPSJ1cmwoI3ApIi8+PGNpcmNsZSBjeD0iMTAwIiBjeT0iODUiIHI9IjI1IiBmaWxsPSJ1cmwoI2MpIi8+PC9zdmc+";art.hero=new Image();art.hero.src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyMDAgMjAwIj48ZGVmcz48cmFkaWFsR3JhZGllbnQgaWQ9ImhhaXIiIGN4PSIuMzIiIGN5PSIuMjMiIHI9Ii44Ij48c3RvcCBzdG9wLWNvbG9yPSIjZDg5YTU4Ii8+PHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjNzg0MTJjIi8+PC9yYWRpYWxHcmFkaWVudD48bGluZWFyR3JhZGllbnQgaWQ9ImRyZXNzIiB4Mj0iLjciIHkyPSIxIj48c3RvcCBzdG9wLWNvbG9yPSIjZmZjNWVkIi8+PHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjYmEzZDljIi8+PC9saW5lYXJHcmFkaWVudD48bGluZWFyR3JhZGllbnQgaWQ9ImdvbGQiIHgyPSIuNyIgeTI9IjEiPjxzdG9wIHN0b3AtY29sb3I9IiNmZmY1YTYiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiNlM2ExMzMiLz48L2xpbmVhckdyYWRpZW50PjwvZGVmcz48ZWxsaXBzZSBjeD0iMTAwIiBjeT0iMTg0IiByeD0iNTgiIHJ5PSI5IiBmaWxsPSIjMzkyMzRlIiBvcGFjaXR5PSIuMjIiLz48cGF0aCBkPSJNNzggOTkgUTY3IDEyNSA0MiAxNzQgUTEwMCAxOTggMTU4IDE3NCBRMTMzIDEyNSAxMjIgOTlaIiBmaWxsPSJ1cmwoI2RyZXNzKSIvPjxwYXRoIGQ9Ik04NiAxMTEgUTc4IDE1MiA2NiAxNzcgTTExNCAxMTEgUTEyMiAxNTIgMTM0IDE3NyIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZkMmVkIiBzdHJva2Utd2lkdGg9IjQiIG9wYWNpdHk9Ii43Ii8+PHBhdGggZD0iTTc3IDkxIFE1MyA5NSA1MiAxMjYgTTEyMyA5MSBRMTQ3IDk1IDE0OCAxMjYiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2Y3YmM5NCIgc3Ryb2tlLXdpZHRoPSIxNCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+PHBhdGggZD0iTTc2IDgzIFExMDAgNzUgMTI0IDgzIEwxMjAgMTE0IFExMDAgMTI0IDgwIDExNFoiIGZpbGw9InVybCgjZHJlc3MpIi8+PGVsbGlwc2UgY3g9IjEwMCIgY3k9IjU5IiByeD0iMzgiIHJ5PSI0MCIgZmlsbD0idXJsKCNoYWlyKSIvPjxwYXRoIGQ9Ik02OCA0OSBRNTMgOTIgNzQgMTE5IFE5OSAxMzMgMTI3IDExNiBRMTQ0IDkyIDEzMiA0OSBRMTE2IDc3IDEwMCA4NCBRODQgNzcgNjggNDkiIGZpbGw9InVybCgjaGFpcikiLz48cGF0aCBkPSJNNzggNTEgUTY3IDgzIDgzIDEwOCBNMTAzIDUwIFExMTYgODIgMTA0IDExMiBNMTI0IDUyIFExMzUgODAgMTIyIDEwNSIgc3Ryb2tlPSIjZThhNjZhIiBzdHJva2Utd2lkdGg9IjMiIG9wYWNpdHk9Ii43IiBmaWxsPSJub25lIi8+PHBhdGggZD0iTTc1IDMzIEw3MCAxMCBMODcgMjIgTDEwMCAzIEwxMTMgMjIgTDEzMCAxMCBMMTI1IDMzIFExMDAgNDAgNzUgMzNaIiBmaWxsPSJ1cmwoI2dvbGQpIiBzdHJva2U9IiNiOTc4MjkiIHN0cm9rZS13aWR0aD0iMiIvPjxjaXJjbGUgY3g9IjEwMCIgY3k9IjI0IiByPSI2IiBmaWxsPSIjZTk2MWE2Ii8+PHBhdGggZD0iTTg3IDExNiBRMTAwIDEwOCAxMTMgMTE2IEwxMDAgMTI2WiIgZmlsbD0iI2ZmZTFmNSIvPjwvc3ZnPg==";art.gem=new Image();art.gem.src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyMDAgMjAwIj48ZGVmcz48bGluZWFyR3JhZGllbnQgaWQ9ImciIHgyPSIuNyIgeTI9IjEiPjxzdG9wIHN0b3AtY29sb3I9IiNlN2ZmZmYiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiMyNmE1ZTAiLz48L2xpbmVhckdyYWRpZW50PjwvZGVmcz48cGF0aCBkPSJNNDAgNDUgTDE2MCA0NSBMMTkwIDg1IEwxMDAgMTg1IEwxMCA4NVoiIGZpbGw9InVybCgjZykiIHN0cm9rZT0iIzI2N2VhZSIgc3Ryb2tlLXdpZHRoPSI1Ii8+PHBhdGggZD0iTTQwIDQ1IEw2NSA4NSBMMTAwIDE4NSBMMTM1IDg1IEwxNjAgNDUgTTEwIDg1IEgxOTAgTTY1IDg1IEwxMDAgNDUgTDEzNSA4NSIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZTBmZmZmIiBzdHJva2Utd2lkdGg9IjQiLz48cGF0aCBkPSJNMzUgMjUgTDQwIDEwIEw0NSAyNSBMNjAgMzAgTDQ1IDM1IEw0MCA1MCBMMzUgMzUgTDIwIDMwWiIgZmlsbD0id2hpdGUiLz48L3N2Zz4=";function sprite(k,x,y,w,h){let im=art[k];if(im.complete&&im.naturalWidth)g.drawImage(im,x-w/2,y-h,w,h)}
+const oldScenery=scenery;scenery=function(w,t,now){if(level!==0){oldScenery(w,t,now);return}let sky=g.createLinearGradient(0,0,0,250);sky.addColorStop(0,'#8ac9f5');sky.addColorStop(1,'#fff0cc');rect(0,0,800,480,sky);circle(635,60,44,'#fff7d5');for(let j=0;j<6;j++){let x=(j*160-t*.025%160);oval(x,65+j%2*30,65,17,'#ffffffb0');oval(x-20,52+j%2*30,30,23,'#ffffffc0')}for(let j=0;j<9;j++){let x=j*110-45-t*.04%110;oval(x,170,100,85,'#82bca9');oval(x+20,195,95,75,'#4b9f87')}let grass=g.createLinearGradient(0,175,0,480);grass.addColorStop(0,'#9cdb87');grass.addColorStop(1,'#3f9e73');rect(0,175,800,305,grass);let pts=[];for(let y=175;y<=480;y+=5)pts.push([roadCenter(y,t)-(70+(y-175)*1.02),y]);for(let y=480;y>=175;y-=5)pts.push([roadCenter(y,t)+(70+(y-175)*1.02),y]);let road=g.createLinearGradient(0,175,0,480);road.addColorStop(0,'#fff0c8');road.addColorStop(1,'#e9b984');poly(pts,road);let rows=[];for(let j=0;j<10;j++)rows.push({j,y:175+(j*37+t*.65)%305});rows.sort((a,b)=>a.y-b.y);for(let {j,y} of rows){let k=(y-175)/305;for(let side of [-1,1]){let xx=roadCenter(y,t)+side*(100+k*315+Math.sin(j*4+side)*18);oval(xx,y,15+k*36,4+k*10,'#235f5944');sprite('tree',xx,y,55+k*155,65+k*190);sprite('flower',xx-side*(20+k*30),y+8,20+k*44,24+k*52)}for(let m=0;m<3;m++)oval(roadCenter(y,t)+(m-1)*(28+k*70),y,3+k*10,1+k*3,'#fff4d555')}for(let j=0;j<16;j++){let x=(j*79+Math.sin(now*.001+j)*20)%800,y=55+(j*47)%340;circle(x,y,1.5+Math.sin(now*.003+j)*.7,'#fff9c4')}};
+hero=function(x,y,t){sprite('hero',x,y+Math.sin(t*.045)*3,120,120)};
+art.unicorn=new Image();art.unicorn.src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyMDAgMjAwIj48ZGVmcz48cmFkaWFsR3JhZGllbnQgaWQ9ImIiIGN4PSIuMyIgY3k9Ii4yIiByPSIuOSI+PHN0b3Agc3RvcC1jb2xvcj0iI2ZmZiIvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iI2Q2YzVlZiIvPjwvcmFkaWFsR3JhZGllbnQ+PGxpbmVhckdyYWRpZW50IGlkPSJtIiB4Mj0iMSIgeTI9IjEiPjxzdG9wIHN0b3AtY29sb3I9IiNmZjlkY2MiLz48c3RvcCBvZmZzZXQ9Ii41IiBzdG9wLWNvbG9yPSIjYjVhMGZmIi8+PHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjODFkY2U4Ii8+PC9saW5lYXJHcmFkaWVudD48L2RlZnM+PGVsbGlwc2UgY3g9IjEwMCIgY3k9IjE4NCIgcng9IjY1IiByeT0iOSIgZmlsbD0iIzQ5MzM2YiIgb3BhY2l0eT0iLjIiLz48cGF0aCBkPSJNMTQwIDExNSBRMTkwIDg1IDE4MCAxNTAgUTE2NSAxNzUgMTQ1IDE1MSIgZmlsbD0idXJsKCNtKSIvPjxyZWN0IHg9IjUyIiB5PSIxMjAiIHdpZHRoPSIyMiIgaGVpZ2h0PSI1NSIgcng9IjEwIiBmaWxsPSIjZGRkMGVmIi8+PHJlY3QgeD0iMTIwIiB5PSIxMjAiIHdpZHRoPSIyMiIgaGVpZ2h0PSI1NSIgcng9IjEwIiBmaWxsPSIjZGRkMGVmIi8+PGVsbGlwc2UgY3g9IjEwMiIgY3k9IjExNyIgcng9IjU4IiByeT0iNDMiIGZpbGw9InVybCgjYikiLz48cGF0aCBkPSJNNjQgNzQgUTMzIDI4IDcwIDQyIEw4MyA3MCBNMTE1IDcwIFExNDIgMjUgMTQ1IDU0IEwxMzUgODUiIGZpbGw9IiNlOGQ5ZmEiIHN0cm9rZT0iI2M0YTdlNSIgc3Ryb2tlLXdpZHRoPSIzIi8+PHBhdGggZD0iTTkxIDQ4IEwxMDUgNSBMMTE3IDUxWiIgZmlsbD0iI2ZmZGE3NSIgc3Ryb2tlPSIjZDVhNDQ5IiBzdHJva2Utd2lkdGg9IjMiLz48ZWxsaXBzZSBjeD0iMTAwIiBjeT0iNzgiIHJ4PSI1MyIgcnk9IjQ3IiBmaWxsPSJ1cmwoI2IpIi8+PHBhdGggZD0iTTQ5IDcyIFE0NSAyNSAxMDEgMzggUTE1MCAyNyAxNTEgNzYgUTEzMCA1MCAxMDYgNjggUTc5IDgzIDQ5IDcyIiBmaWxsPSJ1cmwoI20pIi8+PGVsbGlwc2UgY3g9Ijc2IiBjeT0iODIiIHJ4PSI3IiByeT0iMTAiIGZpbGw9IiM0OTM0NWUiLz48ZWxsaXBzZSBjeD0iMTI0IiBjeT0iODIiIHJ4PSI3IiByeT0iMTAiIGZpbGw9IiM0OTM0NWUiLz48Y2lyY2xlIGN4PSI3NCIgY3k9Ijc5IiByPSIyLjUiIGZpbGw9IndoaXRlIi8+PGNpcmNsZSBjeD0iMTIyIiBjeT0iNzkiIHI9IjIuNSIgZmlsbD0id2hpdGUiLz48ZWxsaXBzZSBjeD0iMTAwIiBjeT0iMTA1IiByeD0iMzAiIHJ5PSIyMCIgZmlsbD0iI2Y5ZDllZCIvPjxwYXRoIGQ9Ik05MiAxMDkgUTEwMCAxMTYgMTA4IDEwOSIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjYWQ3MjlhIiBzdHJva2Utd2lkdGg9IjMiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPjxjaXJjbGUgY3g9IjY2IiBjeT0iOTkiIHI9IjciIGZpbGw9IiNmN2E4YzkiLz48Y2lyY2xlIGN4PSIxMzQiIGN5PSI5OSIgcj0iNyIgZmlsbD0iI2Y3YThjOSIvPjwvc3ZnPg==";hero=function(x,y,t){txt('🦕',x,y-40+Math.sin(t*.045)*4,90)};function rewardDisplay(){ $('gems').textContent=Array.from({length:10},(_,i)=>i<gems?'🦕':'◇').join(' ');$('gems').setAttribute('aria-label',gems+' of 10 eggs discovered')}
+const dinosaurs=[['Brachiosaurus','had a very long neck','🦕'],['Triceratops','had three horns','🦖'],['Stegosaurus','had plates along its back','🦕'],['Tyrannosaurus','had powerful jaws','🦖'],['Ankylosaurus','had a club on its tail','🦕']];let hatchUntil=0,found=null;function discover(){found=dinosaurs[(level+gems-1)%dinosaurs.length];hatchUntil=performance.now()+2400;if(gems<10)speak(found[0]+'! It '+found[1]+'.')};let last=performance.now();function frame(now){let dt=Math.min(.05,(now-last)/1000);last=now;let speed=held||keys.has('ArrowUp')?2:Math.max(0,pedal*Math.max(0,1-Math.max(0,now-at-250)/500));if(!win&&now>=hatchUntil){travel+=speed*95*dt;if(travel>=next){items.push({lane:Math.floor(Math.random()*5),start:travel,color:colors[Math.floor(Math.random()*4)]});next=travel+190}for(let item of items){let y=155+(travel-item.start);if(!item.got&&Math.abs(y-400)<30&&item.lane===lane){item.got=true;gems++;tone();rewardDisplay();discover();if(gems>=10){win=true;earned=Math.max(earned,level+1);try{localStorage.setItem("dinoDiscoveryRewards",earned)}catch(e){}$("restart").textContent=level===4?"Play again":"Next world";speak("Wonderful riding! You found ten eggs and earned a sticker!")}}}items=items.filter(i=>travel-i.start<350)}x+=(roadX(lane,400)-x)*Math.min(1,dt*12);let w=worlds[level]; scenery(w,travel,now);for(let i of items){if(i.got)continue;let y=155+travel-i.start,xx=roadX(i.lane,y),r=9+y*.025;txt('🥚',xx,y,r*2.7)}hero(x,420-(now<jump?Math.sin((jump-now)/650*Math.PI)*60:0),travel);if(!win&&now<hatchUntil&&found){rect(210,12,380,100,'#244f42ee');txt(found[2]+' '+found[0],400,47,27);txt('It '+found[1]+'!',400,83,20)}if(win){rect(0,0,800,480,'#59408bbb');txt('🦕',400,175,100);txt(level===4?'All dinosaur worlds explored!':'Dinosaurs discovered!',400,260,38);txt('Wonderful discovery, rider!',400,310,24);txt(level===4?'Tap Play again':'Tap Next world to continue',400,365,22);for(let j=0;j<36;j++){let a=(j*137+now*.04)%800,b=(j*71+now*.09)%480;rect(a,b,5,9,colors[j%4])}}requestAnimationFrame(frame)}reset();requestAnimationFrame(frame);
+</script></body></html>
